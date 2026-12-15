@@ -8,11 +8,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * API keys for other services (Settings → API keys): each with an Anthropic-style address (Claude Code, OpenCode), an
- * OpenAI-style one (OpenCode, and Codex when it has the Responses API), or both, and the models it lists. A chat picks
- * one of its models in the model sheet ("@id/model"); an agent can also use one by default. Keys stay in Secrets and
- * never enter Buddy's Linux: the agents talk to Relay, which adds them. Linux only gets $D/providers/&lt;id&gt;.json
- * (no key), so buddy-run knows how to point each agent there.
+ * The services saved in Buddy (Settings → Agents and models): a key at a service online (OpenRouter, Anthropic,
+ * OpenAI, DeepSeek…) or a server of the user's own (Ollama, LM Studio, llama.cpp), each with an Anthropic-style address
+ * (Claude Code, OpenCode, Pi), an OpenAI-style one (OpenCode, Pi, and Codex when it has the Responses API), or both,
+ * and the models it lists. A chat picks one of its models in the model sheet ("@id/model"); an agent can also use one
+ * by default. Keys stay in Secrets and never enter Buddy's Linux: the agents talk to Relay, which adds them. Linux
+ * only gets $D/providers/&lt;id&gt;.json (no key), so buddy-run knows how to point each agent there.
  */
 final class Providers {
     static final class P {
@@ -24,16 +25,39 @@ final class Providers {
         String model = "";
         /** The models the pickers show (empty: all of them; OpenRouter lists hundreds). */
         java.util.Set<String> shown = new java.util.LinkedHashSet<>();
+        /** Switched off by the user: its key stays saved, but no chat or agent uses it and Buddy doesn't call it. */
+        boolean off;
+
+        /** A server on this phone or the user's own network (Ollama, LM Studio, llama.cpp…). */
+        boolean local() {
+            return isLocal(openai.isEmpty() ? anthropic : openai);
+        }
 
         P(String id) {
             this.id = id;
         }
 
+        /**
+         * At an address known to have no Responses API (a preset marked "chat": its address answered 404 there when
+         * asked, 2026-11-24), so Codex can't use it; OpenCode and Pi, which send Chat Completions, can.
+         */
+        boolean chatOnly() {
+            String mine = openai.replaceAll("/+$", "");
+            if (mine.isEmpty()) return false;
+            for (String[] pre : PRESETS) if ("chat".equals(pre[3]) && pre[2].replaceAll("/+$", "").equals(mine)) return true;
+            return false;
+        }
+
         /** Can this agent use it? */
         boolean fits(String agent) {
+            // models on this phone: OpenCode only, where their chats get lite mode (see Lite)
+            if (OnPhone.ID.equals(id)) return "opencode".equals(agent);
             if ("claude".equals(agent)) return !anthropic.isEmpty();
-            if ("codex".equals(agent)) return !openai.isEmpty(); // an OpenAI-style service is taken to have the Responses API; if not, the agent says so
-            return "opencode".equals(agent) && (!anthropic.isEmpty() || !openai.isEmpty());
+            // an OpenAI-style service is taken to have the Responses API (if not, the agent says so), except the ones
+            // known to have none (see chatOnly)
+            if ("codex".equals(agent)) return !openai.isEmpty() && !chatOnly();
+            // OpenCode and Pi take either kind of address (the OpenAI-style one when it has both: Chat Completions)
+            return ("opencode".equals(agent) || "pi".equals(agent)) && (!anthropic.isEmpty() || !openai.isEmpty());
         }
 
         /** The models the pickers offer: the ones picked to show, or all. */
@@ -70,9 +94,16 @@ final class Providers {
     /** Presets for the editor: name, Anthropic-style address, OpenAI-style address, Chat Completions only. */
     static final String[][] PRESETS = {
             {"DeepSeek", "https://api.deepseek.com/anthropic", "https://api.deepseek.com", ""},
-            {"OpenRouter", "https://openrouter.ai/api", "https://openrouter.ai/api/v1", "chat"},
+            {"OpenRouter", "https://openrouter.ai/api", "https://openrouter.ai/api/v1", ""}, // (has a Responses API: asked 2026-11-24)
+            {"AI/ML API", "", "https://api.aimlapi.com/v1", ""}, // (has a Responses API: asked 2026-12-14; models: see Relay)
             {"Anthropic", "https://api.anthropic.com", "", ""},
             {"OpenAI", "", "https://api.openai.com/v1", ""},
+            // (each address as the service's own docs give it; "chat" where they show no Responses API there)
+            {"Google AI Studio", "", "https://generativelanguage.googleapis.com/v1beta/openai", "chat"},
+            {"Mistral", "", "https://api.mistral.ai/v1", ""},
+            {"xAI", "", "https://api.x.ai/v1", ""},
+            {"Groq", "", "https://api.groq.com/openai/v1", ""},
+            {"Cerebras", "", "https://api.cerebras.ai/v1", "chat"},
             // your own server: on this phone as given, or on a PC with its address on your network instead of localhost
             {"Ollama", "", "http://localhost:11434/v1", ""},
             {"LM Studio", "", "http://localhost:1234/v1", ""},
@@ -112,6 +143,7 @@ final class Providers {
                 p.anthropic = o.optString("anthropic");
                 p.openai = o.optString("openai");
                 p.model = o.optString("model");
+                p.off = o.optBoolean("off");
                 JSONArray m = o.optJSONArray("models");
                 if (m != null) p.models = m;
                 JSONArray sh = o.optJSONArray("shown");
@@ -128,10 +160,24 @@ final class Providers {
         return null;
     }
 
+    /** The services this agent can use now: the ones that fit it and aren't switched off. */
     static synchronized List<P> forAgent(String agent) {
         List<P> out = new ArrayList<>();
-        for (P p : all()) if (p.fits(agent)) out.add(p);
+        for (P p : all()) if (!p.off && p.fits(agent)) out.add(p);
         return out;
+    }
+
+    /**
+     * Switches a service off or on again (on its screen). Off, its key and settings stay, but the pickers
+     * don't offer it, an agent that used it by default goes back to its own (and returns to it when it's on again),
+     * a chat set to one of its models says so instead of running, and Buddy doesn't ask it for its models.
+     */
+    static synchronized void setOff(Context c, P p, boolean off) {
+        p.off = off;
+        try {
+            store(c);
+        } catch (Exception ignored) {
+        }
     }
 
     /** A chat's model when it's a service's: "@id/model". */
@@ -179,40 +225,60 @@ final class Providers {
         return ref.startsWith("@") && ref.indexOf('/') > 0 ? ref.substring(1, ref.indexOf('/')) : "";
     }
 
-    /** Saves the list (no keys) and gives Buddy's Linux one file per service: its kind of address and its models. */
-    private static void store(Context c) throws Exception {
+    /** The files for Buddy's Linux again as this build writes them (a field added since), once at start. */
+    static void rewrite(Context c) {
+        try {
+            store(c);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Saves the list (no keys) and gives Buddy's Linux one file per service: its kind of address and its models. Each
+     * file is replaced in place and only a removed service's goes, so a run starting meanwhile always finds its file.
+     */
+    private static synchronized void store(Context c) throws Exception {
         JSONArray a = new JSONArray();
         for (P p : all()) a.put(json(p).put("models", p.models));
         Prefs.setProviders(c, a.toString());
         File dir = new File(Linux.root(c), "root/.buddy/providers");
+        java.util.Set<String> keep = new java.util.HashSet<>();
+        for (P p : all()) keep.add(p.id + ".json");
         File[] old = dir.listFiles();
-        if (old != null) for (File f : old) f.delete();
+        if (old != null) for (File f : old) if (!keep.contains(f.getName())) f.delete();
         if (!Linux.installed(c)) return;
         dir.mkdirs();
         for (P p : all()) {
+            // Anthropic's and OpenAI's own models take pictures; elsewhere only the ones the service says do
+            // (Pi leaves pictures out for a model that isn't known to take them)
+            boolean pictures = !p.openai.isEmpty() ? Relay.isOpenAi(p.openai) : Relay.xApiKey(true, p.anthropic);
             JSONObject windows = new JSONObject();
             for (int i = 0; i < p.models.length(); i++) {
                 JSONObject m = p.models.getJSONObject(i);
                 windows.put(m.getString("id"), new JSONObject().put("name", m.optString("name"))
-                        .put("window", m.optLong("window")));
+                        .put("window", m.optLong("window")).put("image", pictures || m.optBoolean("image")));
             }
             Linux.write(new File(dir, p.id + ".json"), new JSONObject().put("name", p.name)
                     .put("anthropic", !p.anthropic.isEmpty())
-                    .put("openai", p.openai.isEmpty() ? "" : "responses")
+                    .put("openai", p.openai.isEmpty() ? "" : p.chatOnly() ? "chat" : "responses")
+                    .put("openai_own", !p.openai.isEmpty() && Relay.isOpenAi(p.openai)) // Codex keeps its extras there
+                    .put("local", p.local()) // a model on the user's computer: the agents wait longer for it
                     .put("models", windows).toString());
         }
     }
 
     private static JSONObject json(P p) throws Exception {
         return new JSONObject().put("id", p.id).put("name", p.name).put("anthropic", p.anthropic).put("openai", p.openai)
-               .put("model", p.model).put("shown", new JSONArray(p.shown));
+               .put("model", p.model).put("shown", new JSONArray(p.shown)).put("off", p.off);
     }
 
     /** Asks the service for its models (OpenAI-style address first: it lists more) and keeps them. */
     static void fetch(Context c, P p) throws Exception {
         String key = Secrets.get(c, secretName(p.id));
         if (key == null) return;
-        p.models = list(key, p.anthropic, p.openai);
+        JSONArray m = list(key, p.anthropic, p.openai);
+        if (m.toString().equals(p.models.toString())) return; // nothing new: the files stay as they are
+        p.models = m;
         store(c);
     }
 
@@ -306,37 +372,74 @@ final class Providers {
 
     /** A saved service this agent can't use, while another can: why setup is still waiting for this agent. */
     static P mismatch(String agent) {
+        // (models on this phone aren't a key: they're OpenCode's only, see OnPhone)
         if (!forAgent(agent).isEmpty()) return null;
-        for (P p : all()) for (Account a : Account.ALL) if (p.fits(a.agent)) return p;
+        for (P p : all()) {
+            if (OnPhone.ID.equals(p.id)) continue;
+            for (Account a : Account.ALL) if (p.fits(a.agent)) return p;
+        }
         return null;
     }
 
-    /** Fresh model lists for every service, at most every 10 minutes (in the background). */
     static void refresh(Context c) {
+        refresh(c, null);
+    }
+
+    /**
+     * Fresh model lists, in the background: a server on the user's own computer or network each time (a model pulled
+     * there a minute ago shows up; asking costs nothing), online services at most every 10 minutes. changed runs on
+     * the main thread when a list came back different, so an open picker can show it.
+     */
+    static void refresh(Context c, Runnable changed) {
         long now = System.currentTimeMillis();
+        List<P> todo = new ArrayList<>();
         synchronized (Providers.class) {
-            if (now - refreshedAt < 600_000 || all().isEmpty()) return;
-            refreshedAt = now;
+            boolean online = now - refreshedAt >= 600_000, local = now - localRefreshedAt >= 5_000;
+            if (online) refreshedAt = now;
+            if (local) localRefreshedAt = now;
+            // (models on this phone come from Buddy itself: OnPhone lists them, its engine runs only while used)
+            for (P p : all()) if (!p.off && !OnPhone.ID.equals(p.id) && (p.local() ? local : online)) todo.add(p);
+            // a picker opened while a fetch runs (one started as the screen came back): it hears how that one ends
+            if (changed != null && (inFlight > 0 || !todo.isEmpty())) waiting.add(changed);
+            if (todo.isEmpty()) return;
+            inFlight++;
         }
         final Context app = c.getApplicationContext();
         new Thread(() -> {
-            for (P p : new ArrayList<>(all())) {
+            boolean any = false;
+            for (P p : todo) {
+                String before = p.models.toString();
                 try {
                     fetch(app, p);
                 } catch (Exception ignored) { // the list stays as it was
                 }
+                any |= !before.equals(p.models.toString());
             }
+            List<Runnable> tell = new ArrayList<>();
+            synchronized (Providers.class) {
+                fetchedNew |= any;
+                if (--inFlight == 0) {
+                    if (fetchedNew) tell.addAll(waiting);
+                    waiting.clear();
+                    fetchedNew = false;
+                }
+            }
+            android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+            for (Runnable r : tell) main.post(r);
         }, "providers").start();
     }
 
-    private static long refreshedAt;
+    private static long refreshedAt, localRefreshedAt;
+    private static int inFlight;
+    private static boolean fetchedNew;
+    private static final List<Runnable> waiting = new ArrayList<>();
 
     /**
      * For a Claude Code run outside a chat (the smart reviewer) when Claude Code has no plan: the relay settings for
      * its default service (or the first it can use), every model name mapped to that service's model. "" otherwise.
      */
     static String claudeEnv(Context c) {
-        if (SetupState.planSignedIn(c, "claude")) return "";
+        if (SetupState.ownModels(c, "claude")) return "";
         P p = of(Models.agentDefault("claude"));
         if (p == null && !forAgent("claude").isEmpty()) p = forAgent("claude").get(0);
         if (p == null) return "";
@@ -400,7 +503,7 @@ final class Providers {
                 if (!model.isEmpty()) {
                     p.model = model;
                     Prefs.setAgentDefault(c, agent, ref(p, model));
-                } else if (!Prefs.agentPlan(c, agent)) {
+                } else if (!Prefs.agentPlan(c, agent) && !Prefs.agentToken(c, agent)) {
                     Prefs.setAgentDefault(c, agent, ref(p, ""));
                 }
                 save(c, p, key);

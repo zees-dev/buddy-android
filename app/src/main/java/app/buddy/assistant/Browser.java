@@ -188,7 +188,7 @@ final class Browser {
                 Helper.sync(a);
                 String out = Linux.exec(a, "/bin/sh /root/bin/buddy-browser install 2>&1", 1800);
                 set(out.contains("BUDDY_INSTALLED") ? State.OFF : State.ERROR,
-                        out.contains("BUDDY_INSTALLED") ? "" : lastLines(out));
+                        out.contains("BUDDY_INSTALLED") ? "" : Linux.lockNote(a, lastLines(out)));
             } catch (Exception e) {
                 set(State.ERROR, e.getMessage());
             }
@@ -637,6 +637,19 @@ final class Browser {
         String t = tabs.get(key);
         if (t != null && pages.containsKey(t)) return t;
         if (!create) return null;
+        // one chat at a time: 20 team members opening their tabs at once each found Chromium's blank tab free, and two
+        // were given the same one (one's page loaded over the other's, and its tile showed the other's page)
+        synchronized (TAB_LOCK) {
+            t = tabs.get(key);
+            if (t != null && pages.containsKey(t)) return t;
+            return newTab(key);
+        }
+    }
+
+    private static final Object TAB_LOCK = new Object();
+
+    private static String newTab(String key) throws Exception {
+        String t;
         // the blank tab Chromium starts with, if nobody has it yet
         for (JSONObject p : pages.values()) {
             String id = p.optString("targetId");
@@ -884,8 +897,12 @@ final class Browser {
 
     /** A JPEG of what the chat's tab shows. */
     static byte[] screenshot(String key) throws Exception {
+        return screenshotSession(sessionFor(key));
+    }
+
+    private static byte[] screenshotSession(String session) throws Exception {
         JSONObject r = call("Page.captureScreenshot", new JSONObject().put("format", "jpeg").put("quality", 70),
-                sessionFor(key), 15_000);
+                session, 15_000);
         return android.util.Base64.decode(r.getString("data"), android.util.Base64.DEFAULT);
     }
 
@@ -924,10 +941,26 @@ final class Browser {
     }
 
     /** (Re)starts the screencast for the chat's current tab, and sends a first frame right away. */
-    private static synchronized void recast(String key) {
+    private static void recast(String key) {
         try {
-            if (!viewers.containsKey(key) || state != State.READY) return;
-            String s = sessionFor(key);
+            if (!AppLifecycle.currentWork() || !viewers.containsKey(key) || state != State.READY) return;
+            // the tab first, outside Browser's lock: making one holds TAB_LOCK and needs Browser's lock in call()
+            sessionFor(key);
+        } catch (Exception e) {
+            android.util.Log.w("BuddyBrowser", "screencast", e);
+            return;
+        }
+        synchronized (Browser.class) {
+            recastNow(key);
+        }
+    }
+
+    private static void recastNow(String key) {
+        try {
+            if (!AppLifecycle.currentWork() || !viewers.containsKey(key) || state != State.READY) return;
+            String t = tab(key, false); // (made above; gone meanwhile: nothing to show, and no new one under this lock)
+            if (t == null) return;
+            String s = session(t);
             String old;
             synchronized (AppLifecycle.class) {
                 AppLifecycle.requireRunning(app);
@@ -937,7 +970,7 @@ final class Browser {
             call("Page.startScreencast", new JSONObject().put("format", "jpeg").put("quality", 55)
                     .put("maxWidth", WIDTH * 2).put("maxHeight", HEIGHT * 2).put("everyNthFrame", 1), s, 10_000);
             // the screencast only sends a frame when the page changes: show what's there now
-            byte[] jpg = screenshot(key);
+            byte[] jpg = screenshotSession(s);
             deliver(key, BitmapFactory.decodeByteArray(jpg, 0, jpg.length));
             changed();
         } catch (Exception e) {

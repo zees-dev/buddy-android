@@ -46,7 +46,7 @@ final class CodexLive {
     /** Marks the voice's own lines in the chat (the agent's replies have none). */
     static final String VOICE_MARK = "🔊 ";
     private static final String AGENT = "[Phone agent] ";
-    private static final int NOTIFICATION_ID = 7;
+    private static final int NOTIFICATION_ID = 8; // (7 is the control chip's: sharing it, each took the other's down)
     private static final long CONNECT_MS = 30_000, IDLE_MS = 5 * 60_000;
     /** No new words for this long after the user spoke: they're done, even if the call hasn't said so yet. */
     private static final long PAUSE_MS = 2_500;
@@ -115,6 +115,11 @@ final class CodexLive {
         return ses != null;
     }
 
+    /** The chat the call is in, or null. */
+    static Sessions.Session session() {
+        return ses;
+    }
+
     static boolean on(Sessions.Session s) {
         return s != null && s == ses;
     }
@@ -177,12 +182,14 @@ final class CodexLive {
 
     /** Go live in this chat (main thread). Returns an error message, or null when starting. */
     static String start(Context c, Sessions.Session s) {
+        if (!AppLifecycle.currentWork() || Prefs.exited(c)) return c.getString(R.string.exit_stopped);
         if (!available(c, s)) return c.getString(R.string.dictation_codex_sign_in);
         if (!Voice.micAllowed(c)) return c.getString(R.string.voice_mic_needed);
         if (ses != null) end(null);
         Voice.stopListening();
         Voice.stopSpeaking();
         app = c.getApplicationContext();
+        SpeechPause.listen(app); // a live voice call listens the whole time: media stays paused until it ends (#56)
         logStartNew();
         log("start: chat " + s.id);
         ses = s;
@@ -476,7 +483,10 @@ final class CodexLive {
                     } else {
                         saying.append(d);
                     }
+                    // the voice's words are marked as in the chat: in the bar's one line they looked like the
+                    // user's own, as if the speech recognition had picked up the reply (issue #65)
                     String line = clean(user ? heard : saying);
+                    if (!user && !line.isEmpty()) line = VOICE_MARK + line;
                     for (Ui u : new ArrayList<>(uis)) u.onLine(line);
                     status();
                 });
@@ -496,6 +506,8 @@ final class CodexLive {
                     }
                     saying.setLength(0);
                     if (!text.isEmpty()) ChatHub.get(app).note(ses, Bubble.Kind.BUDDY, VOICE_MARK + text);
+                    // in the chat now: the bar's line goes, or it stayed under "Listening…" as if the user said it
+                    if (heard.length() == 0 || sent) for (Ui u : new ArrayList<>(uis)) u.onLine("");
                     status();
                 });
                 break;
@@ -503,7 +515,7 @@ final class CodexLive {
             case "thread/realtime/error": {
                 final String msg = p.optString("message");
                 main.post(() -> {
-                    if (ses != null) end(app.getString(R.string.dictation_chatgpt_error, msg));
+                    if (ses != null) end(CodexDictation.voiceError(app, msg));
                 });
                 break;
             }
@@ -723,7 +735,7 @@ final class CodexLive {
             });
             AppLifecycle.requireRunning(app);
             if (web != page) return; // ended meanwhile
-            log("call: thread " + t);
+            log("call: thread " + t + ", codex " + CodexDictation.serverAgent + ", buddy " + BuildInfo.VERSION);
             JSONObject r = CodexDictation.request("thread/realtime/start", new JSONObject()
                     .put("threadId", t)
                     .put("transport", new JSONObject().put("type", "webrtc").put("sdp", sdp))
@@ -741,7 +753,7 @@ final class CodexLive {
             final String msg = e.getMessage();
             log("call failed: " + msg);
             main.post(() -> {
-                if (web == page) end(app.getString(R.string.dictation_chatgpt_start_failed, msg));
+                if (web == page) end(app.getString(R.string.dictation_chatgpt_start_failed, msg) + CodexDictation.about404(app, msg));
             });
         }
     }

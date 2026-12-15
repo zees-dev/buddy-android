@@ -12,9 +12,11 @@ sh /root/bin/phone-link
 
 Leave that terminal session running; return Home without closing its tab. It retries after network failures. If the Mac retains an old half-open SSH session, that session can hold port 8766 and delay recovery until it times out or an operator closes it. Reboot and network-switch recovery have not been tested, and no boot service is installed.
 
-**After killing/restarting Buddy:** Sol 6.1, high reasoning and its gateway credential remain saved. However, killing Buddy can stop its terminal and SSH tunnel. Start the command above before using either the bubble or T3. You do not need to pair T3 or re-enter credentials each time. A phone reboot, Android killing the terminal, or the known popup crash can also require this recovery step.
+## GPT-6.1 Terra
 
-The installed app includes local `develop` fixes. Publishing this skill does not publish an APK or the earlier app commits.
+The 2.9 fork selects Codex and `codex-home/gpt-6.1-terra` once for the original phone-link profile with the native AI gateway and Sol 6.1 default. It preserves the gateway file, its high reasoning setting, credentials and explicit chat model selections. To check or change it, open **Settings → Agents and models → Default model → Codex**. Enter `codex-home/gpt-6.1-terra` in **Other**, then tap **Use**. Select Codex and **Default** in the bubble. Start a new chat to verify the route. Keep Linux tools off for ordinary tasks because credentials in the Linux home are readable to a shell. Only send prompts while the trusted tunnel is connected.
+
+**After killing/restarting Buddy** the model and gateway credential remain saved. However, killing Buddy can stop its terminal and SSH tunnel. Start the command above before using either the bubble or T3. You do not need to pair T3 or re-enter credentials each time. A phone reboot, Android killing the terminal, or the known popup crash can also require this recovery step.
 
 ## Transport and credential
 

@@ -140,6 +140,10 @@ final class AppLifecycle {
                 return false;
             }
             if (!Prefs.exited(a)) return true;
+            if (Backup.running()) {
+                Toast.makeText(a, R.string.exit_still_stopping, Toast.LENGTH_LONG).show();
+                return false;
+            }
             if (!Prefs.setExited(a, false)) {
                 Prefs.setExited(a, true);
                 Toast.makeText(a, R.string.exit_save_failed, Toast.LENGTH_LONG).show();
@@ -150,6 +154,9 @@ final class AppLifecycle {
             shuttingDown = false;
             shutdownComplete = false;
         }
+        ChatHub existing = ChatHub.existing();
+        if (existing != null) existing.sessions.reloadIfFrozen();
+        HomeShortcuts.routinesChanged(a);
         BuddyService service = BuddyService.get();
         if (service != null) service.startRuntime();
         return true;
@@ -182,15 +189,24 @@ final class AppLifecycle {
         if (!first) return;
         Voice.stopListening();
         Voice.stopSpeaking();
+        HeadsetMic.stop(app);
+        Parakeet.prepareExit();
         ClaudeDictation.shutdown();
         MicServer.endCapture();
         MicServer.stop();
         CodexLive.end(null);
+        ElevenLabs.cancelSignIn();
+        ElevenLabs.stopExpecting();
+        LinuxFiles.cancel(null);
+        WarmUp.shutdown(app);
+        OnPhone.prepareExit();
+        Events.stop(app);
         TermSession.finishAll();
         GitHub.cancel();
         for (Account account : Account.ALL) account.cancelLogin();
         ChatHub hub = ChatHub.existing();
         Schedules.stop(app, hub);
+        Auto.stop();
         Triggers.stop();
         if (hub != null) hub.prepareExit();
         app.getSystemService(NotificationManager.class).cancelAll();
@@ -212,6 +228,8 @@ final class AppLifecycle {
                 } finally {
                     stopChildren();
                 }
+                OnPhone.stop();
+                Parakeet.stop();
                 CodexDictation.shutdown();
                 boolean durableExit = Prefs.setExited(app, true);
                 saved = (hub == null || hub.sessions.flushForExit()) && durableExit;

@@ -12,6 +12,7 @@ public class BuddyApp extends Application {
         super.onCreate();
         ctx = this;
         AppLifecycle.initialize();
+        if (!Prefs.exited(this)) HomeShortcuts.routinesChanged(this); // routine buttons on the home screen: those of deleted routines greyed out
     }
 
     static Context context() {

@@ -18,5 +18,5 @@ for lib in "$RUNNER_TEMP/elf-check/"*.so; do
   readelf -lW "$lib" | awk '/ LOAD / { found=1; if ($NF != "0x4000" && $NF != "0x10000") exit 1 } END { if (!found) exit 1 }'
   count=$((count + 1))
 done
-[[ $count == 5 ]]
+[[ $count == 7 ]]
 [[ -z $(git status --porcelain) ]]

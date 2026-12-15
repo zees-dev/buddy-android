@@ -39,7 +39,7 @@ public class NotificationWatcher extends NotificationListenerService {
     /** A conversation's notification as it is now, or null (gone, or no notification access). */
     static Triggers.Note current(String pkg, String who) {
         NotificationWatcher w = instance;
-        if (w == null) return null;
+        if (w == null || Prefs.exited(w)) return null;
         try {
             for (StatusBarNotification s : w.getActiveNotifications()) {
                 if (!pkg.equals(s.getPackageName())
@@ -82,7 +82,7 @@ public class NotificationWatcher extends NotificationListenerService {
     /** The notifications on the phone now (none when Buddy has no notification access). */
     static StatusBarNotification[] active() {
         NotificationWatcher w = instance;
-        if (w == null) return null;
+        if (w == null || Prefs.exited(w)) return null;
         try {
             return w.getActiveNotifications();
         } catch (Exception e) { // not connected right now

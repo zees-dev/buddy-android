@@ -6,13 +6,10 @@ This fork follows upstream Buddy while retaining the reviewed phone-control prot
 
 - Fork/push remote: `origin`, `https://github.com/zees-dev/buddy-android.git`.
 - Read-only source remote: `upstream`, `https://github.com/ghorbelhamdi/buddy-android.git`.
-- Latest integrated stable release: `v2.2.26`, commit `23e119d1f2518764be29c6fe6011e962774e32d5`.
-- Also included: upstream main `6f9bc9c9725469bf87db0ec29d8f047bda4eb75b`, a descendant of that release.
+- Latest integrated stable release: `v2.9.0`, commit `f2e4d02cffc09c2a875566a2b3ac2d81c47c0632`.
 - Current maintained app branch: `develop`. Preserve the caller's branch for future updates.
 
-On the initial workflow run, both upstream revisions were already ancestors of the fork; no upstream merge or conflict resolution was needed. The earlier 49 fork commits were retained. They are not equivalent to configuration-only changes.
-
-The first push of `develop` also publishes those 49 commits and its local phone-skill commit. It creates a remote branch separate from `origin/main`, which has a patch-equivalent phone-skill commit. The user selected this maintained fork after the inventory and explicitly requested pushing the current branch; no other history is silently added or rewritten.
+The fork keeps its existing SSH transport. The 2.9 build excludes the optional Qwen engine and disables wireless debugging recovery, silent installs, direct web and Tailscale listeners, and agent input on Buddy’s own screens. Phone installation still requires Android’s Update tap.
 
 ## Retained behavior
 
@@ -37,6 +34,6 @@ The current phone was provisioned with this Mac's Android debug signing identity
 
 Deployment is to the configured CPH2671 through its existing private connection. A private APK download followed by the user's Android Install/Update tap works without wireless debugging. Keep any temporary download server limited to the private interface/target phone and stop it after transfer. Do not uninstall, clear data, approve the installer or enable developer/security permissions for the user.
 
-Installing an update can kill Buddy and its SSH terminal. The user must reopen Buddy and start `sh /root/bin/phone-link`; Sol's saved configuration remains. Verify the new app version, phone tools, Home/app navigation and a bubble reply. Automatic reboot startup, guaranteed network recovery, effective Fast processing and the inherited radial-menu crash are not solved by updating this skill.
+Installing an update can kill Buddy and its SSH terminal. The user must reopen Buddy and start `sh /root/bin/phone-link`; The saved gateway configuration remains. Verify the new app version, phone tools, Home/app navigation and a bubble reply. Automatic reboot startup, guaranteed network recovery, effective Fast processing and the inherited radial-menu crash are not solved by updating this skill.
 
 After completing an update, ask whether to publish it through [buddy-release](../.agents/skills/buddy-release/SKILL.md). That separate approval authorizes its version commit, tag and GitHub release. Declining leaves the local APK available.

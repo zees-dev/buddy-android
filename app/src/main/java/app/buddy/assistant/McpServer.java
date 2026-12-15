@@ -34,7 +34,10 @@ final class McpServer {
     static final int PORT = 8765;
     private static final String TAG = "BuddyMcp";
     private static final String DEFAULT_PROTOCOL = "2025-06-18";
-    private static final int MAX_BODY = 8 * 1024 * 1024, MAX_HEADERS = 16384, MAX_BATCH = 32;
+    private static final int MAX_BODY = 8 * 1024 * 1024, MAX_HEADERS = 16384, MAX_BATCH = 32, SSH_KEY_BODY = 16 * 1024;
+    /** An agent API request the relay must rewrite is held in memory; any other is streamed on, up to RELAY_STREAM. */
+    private static final int RELAY_BODY = 32 * 1024 * 1024;
+    private static final long RELAY_STREAM = 256L * 1024 * 1024;
     /** What a client shows its model ahead of the tools: how to work with them, and the rules Buddy enforces anyway. */
     static final String INSTRUCTIONS = "Tools to see and operate this Android phone, through the Buddy app. "
             + "Start with read_screen, and call it again after every action: element ids change with each read. "
@@ -99,15 +102,18 @@ final class McpServer {
         for (Thread t : executing.values()) t.interrupt();
     }
 
-    /** Only Helper can issue a chat credential; the chat query parameter carries no authority. */
-    static String chatToken(String chat) {
-        String credential = java.util.UUID.randomUUID().toString() + java.util.UUID.randomUUID();
-        chatTokens.put(credential, chat);
-        return credential;
+    /** Only Helper issues a chat's run token; the chat query parameter carries no authority. */
+    static String grant(String chat) {
+        byte[] b = new byte[24];
+        new java.security.SecureRandom().nextBytes(b);
+        StringBuilder t = new StringBuilder("run-");
+        for (byte x : b) t.append(String.format("%02x", x));
+        chatTokens.put(t.toString(), chat);
+        return t.toString();
     }
 
-    static void endChatToken(String credential) {
-        chatTokens.remove(credential);
+    static void revoke(String runToken) {
+        if (runToken != null) chatTokens.remove(runToken);
     }
 
     private void acceptLoop() {
@@ -226,8 +232,12 @@ final class McpServer {
         }
         if (lines[0].startsWith("POST /ssh-key "))
             return auth != null && auth.startsWith("Bearer ") && SshServer.acceptsCode(auth.substring(7));
+        // The browser's return from Sign in with OpenRouter carries no token; handle answers only that callback.
+        if (lines[0].startsWith("GET " + OpenRouterAuth.PATH + "?") || lines[0].startsWith("GET " + OpenRouterAuth.PATH + " "))
+            return true;
+        boolean relay = lines[0].contains(" " + Relay.PATH);
         return authorized(auth, token) || auth != null && auth.startsWith("Bearer ") && chatTokens.containsKey(auth.substring(7))
-                || lines[0].contains(" " + Relay.PATH) && xKey != null && authorized("Bearer " + xKey, token);
+                || relay && xKey != null && (authorized("Bearer " + xKey, token) || chatTokens.containsKey(xKey));
     }
 
     private void handle(Socket s, byte[] prefix) {
@@ -281,15 +291,21 @@ final class McpServer {
                     send(out, 403, null, null);
                     return;
                 }
-                String done = SshServer.addKey(auth.substring(7), new String(readBody(request, headers), StandardCharsets.UTF_8));
+                String done = SshServer.addKey(auth.substring(7), new String(readBody(request, headers, SSH_KEY_BODY), StandardCharsets.UTF_8));
                 send(out, done != null ? 200 : 403, "text/plain",
                         (done != null ? done : BuddyApp.str(R.string.ssh_code_expired)) + "\n");
+                return;
+            }
+            if (OpenRouterAuth.PATH.equals(path) && "GET".equals(method)) {
+                // OpenRouterAuth takes only the state of the sign-in it is waiting for, once (PKCE); it grants no phone tools
+                send(out, 200, "text/html", OpenRouterAuth.callback(BuddyApp.context(), q >= 0 ? rawPath.substring(q + 1) : ""));
                 return;
             }
 
             // Anthropic-style clients (OpenCode's) send the token they were given as x-api-key: the relay takes that too
             String requestToken = token;
-            String xKey = path.startsWith(Relay.PATH) ? headers.get("x-api-key") : null;
+            boolean relay = path.startsWith(Relay.PATH);
+            String xKey = relay ? headers.get("x-api-key") : null;
             String auth = headers.get("authorization");
             String credential = auth != null && auth.startsWith("Bearer ") ? auth.substring(7) : xKey;
             String chat = credential == null ? null : chatTokens.get(credential);
@@ -297,51 +313,62 @@ final class McpServer {
                 send(out, 401, "application/json", "{\"error\":\"unauthorized\"}");
                 return;
             }
-            byte[] body = readBody(request, headers);
             // This identity is server-generated and never taken from the caller's chat query parameter.
             CALLER_SESSION.set(java.util.UUID.randomUUID().toString());
             CALLER_CHAT.set(chat);
+            // the hidden screen a call works on: its chat's, or, for a session outside Buddy, the outside sessions'
+            CALLER_KEY.set(chat != null ? chat : Background.OUTSIDE);
             CALLER_VALID.set(() -> running && requestToken.equals(token) && !s.isClosed()
                     && (chat == null || chat.equals(chatTokens.get(credential))));
-            CALLER_GONE.set(() -> gone(s, in));
             executing.put(s, Thread.currentThread());
             requireActive();
 
+            String length = headers.get("content-length");
+            if (relay && length != null && !headers.containsKey("transfer-encoding") && !Relay.rewrites(rawPath)) {
+                // an agent's API request carries the chat's pictures every time: streamed on to the service, bounded
+                long n = Long.parseLong(length.trim());
+                if (n < 0 || n > RELAY_STREAM) {
+                    Relay.tooLarge(out, n, (int) Math.min(Integer.MAX_VALUE, RELAY_STREAM));
+                    return;
+                }
+                s.setSoTimeout(30000); // per read: an upload to a slow service outlasts the request-head deadline
+                Relay.handle(BuddyApp.context(), method, rawPath, headers, null, in, n, out);
+                return;
+            }
+            if (relay && length != null && Long.parseLong(length.trim()) > RELAY_BODY) {
+                Relay.tooLarge(out, Long.parseLong(length.trim()), RELAY_BODY);
+                return;
+            }
+            byte[] body = readBody(request, headers, relay ? RELAY_BODY : MAX_BODY);
+            // The disconnect probe reads one byte. Arm it only after consuming the request body.
+            CALLER_GONE.set(() -> gone(s, in));
+
             if ("/event".equals(path) && "POST".equals(method)) {
                 try {
-                    handler.onEvent(new JSONObject(new String(body, StandardCharsets.UTF_8)));
+                    JSONObject event = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                    String kind = event.optString("type");
+                    if (chat != null && (!chat.equals(event.optString("buddy_session")) || "buddy_pong".equals(kind)
+                            || "buddy_recent".equals(kind) || "buddy_transcript".equals(kind) || "buddy_procs".equals(kind))) {
+                        send(out, 401, "application/json", "{\"error\":\"unauthorized\"}");
+                        return;
+                    }
+                    if (!CALLER_VALID.get().getAsBoolean()) return;
+                    handler.onEvent(event);
                 } catch (JSONException e) {
                     Log.w(TAG, "bad event", e);
                 }
                 send(out, 204, null, null);
-            } else if ("/mcp".equals(path) && "POST".equals(method)) {
-                String text = new String(body, StandardCharsets.UTF_8).trim();
-                if (text.startsWith("[")) {
-                    JSONArray batch = new JSONArray(text);
-                    if (batch.length() > MAX_BATCH) throw new IOException("batch too large");
-                    JSONArray replies = new JSONArray();
-                    for (int i = 0; i < batch.length(); i++) {
-                        JSONObject r = rpc(batch.getJSONObject(i));
-                        if (r != null) replies.put(r);
-                    }
-                    if (replies.length() == 0) send(out, 202, null, null);
-                    else send(out, 200, "application/json", replies.toString());
-                } else {
-                    JSONObject r = rpc(new JSONObject(text));
-                    if (r == null) send(out, 202, null, null);
-                    else send(out, 200, "application/json", r.toString());
-                }
-            } else if ("/mcp".equals(path) && "DELETE".equals(method)) {
-                send(out, 200, null, null);
             } else if ("/mcp".equals(path)) {
-                // No server-initiated SSE stream.
-                send(out, 405, null, null);
+                serveMcp(method, body, out, headers.get("accept"));
             } else if (path.startsWith("/file/") && "GET".equals(method)) {
                 // an attachment, fetched by the helper before the agent runs
                 java.io.File f = handler.attachment(path.substring(6));
                 if (f == null || !f.isFile()) send(out, 404, null, null);
                 else sendFile(out, f);
-            } else if (path.startsWith(Relay.PATH)) {
+            } else if (path.startsWith(McpServers.PATH)) {
+                // an agent's call to one of the user's own MCP servers: on to it with its key (see McpServers)
+                McpServers.relay(BuddyApp.context(), method, rawPath, headers, body, out);
+            } else if (relay) {
                 // an agent's API request with Buddy's token: on to the service with the real key (see Relay)
                 Relay.handle(BuddyApp.context(), method, rawPath, headers, body, out);
             } else if ("/health".equals(path)) {
@@ -354,6 +381,8 @@ final class McpServer {
         } finally {
             CALLER_GONE.remove();
             CALLER_CHAT.remove();
+            CALLER_KEY.remove();
+            CALLER_REMOTE.remove();
             CALLER_SESSION.remove();
             CALLER_VALID.remove();
             clients.remove(s);
@@ -368,6 +397,10 @@ final class McpServer {
     /** Returns null for notifications. */
     /** The Buddy chat whose agent made the current request (on this thread), or null for another session. */
     static final ThreadLocal<String> CALLER_CHAT = new ThreadLocal<>();
+    /** The hidden screen this call would work on: its chat's id, or Background.OUTSIDE for a session outside Buddy. */
+    static final ThreadLocal<String> CALLER_KEY = new ThreadLocal<>();
+    /** A card's label for a caller outside any chat or session (set by Background); this server never sets it. */
+    static final ThreadLocal<String> CALLER_REMOTE = new ThreadLocal<>();
     static final ThreadLocal<String> CALLER_SESSION = new ThreadLocal<>();
     private static final ThreadLocal<java.util.function.BooleanSupplier> CALLER_VALID = new ThreadLocal<>();
 
@@ -430,9 +463,12 @@ final class McpServer {
         try {
             switch (method) {
                 case "initialize": {
+                    // a lite chat's tools change when its agent loads more (see Lite): its client is told so
+                    JSONObject tools = new JSONObject();
+                    if (Lite.caller(BuddyApp.context()) != null) tools.put("listChanged", true);
                     JSONObject result = new JSONObject()
                             .put("protocolVersion", params.optString("protocolVersion", DEFAULT_PROTOCOL))
-                            .put("capabilities", new JSONObject().put("tools", new JSONObject()))
+                            .put("capabilities", new JSONObject().put("tools", tools))
                             .put("serverInfo", new JSONObject().put("name", "buddy-phone").put("version", BuildInfo.VERSION))
                             .put("instructions", INSTRUCTIONS);
                     return res.put("result", result);
@@ -440,8 +476,13 @@ final class McpServer {
                 case "ping":
                     return res.put("result", new JSONObject());
                 case "tools/list":
+                    if (Lite.caller(BuddyApp.context()) != null) Lite.listing(CALLER_CHAT.get()); // (lite chats only)
                     return res.put("result", new JSONObject().put("tools", handler.listTools()));
                 case "tools/call": {
+                    // the warm-up's hidden chat only makes the engine read its prompt: it never uses the phone (see WarmUp)
+                    if (Lite.WARM_ID.equals(CALLER_CHAT.get())) {
+                        return res.put("error", new JSONObject().put("code", -32000).put("message", "No tools in this run."));
+                    }
                     String name = params.optString("name");
                     JSONObject args = params.optJSONObject("arguments");
                     if (args == null) args = new JSONObject();
@@ -451,7 +492,7 @@ final class McpServer {
                     } catch (Exception e) {
                         result = new JSONObject()
                                 .put("content", new JSONArray().put(new JSONObject()
-                                        .put("type", "text").put("text", "Error: " + e.getMessage())))
+                                        .put("type", "text").put("text", Untrusted.defuse("Error: " + e.getMessage()))))
                                 .put("isError", true);
                     }
                     return res.put("result", result);
@@ -462,6 +503,64 @@ final class McpServer {
         } catch (Exception e) {
             return res.put("error", new JSONObject().put("code", -32603).put("message", String.valueOf(e.getMessage())));
         }
+    }
+
+    /** An MCP request: JSON-RPC over POST (one or a batch); no server-initiated stream. */
+    private void serveMcp(String method, byte[] body, OutputStream out, String accept) throws Exception {
+        if ("DELETE".equals(method)) {
+            send(out, 200, null, null);
+            return;
+        }
+        if (!"POST".equals(method)) {
+            send(out, 405, null, null);
+            return;
+        }
+        String text = new String(body, StandardCharsets.UTF_8).trim();
+        String reply;
+        boolean changed;
+        Lite.CHANGED.remove();
+        try {
+            if (text.startsWith("[")) {
+                JSONArray batch = new JSONArray(text);
+                if (batch.length() > MAX_BATCH) throw new IOException("batch too large");
+                JSONArray replies = new JSONArray();
+                for (int i = 0; i < batch.length(); i++) {
+                    JSONObject r = rpc(batch.getJSONObject(i));
+                    if (r != null) replies.put(r);
+                }
+                reply = replies.length() == 0 ? null : replies.toString();
+            } else {
+                JSONObject r = rpc(new JSONObject(text));
+                reply = r == null ? null : r.toString();
+            }
+        } finally {
+            changed = Boolean.TRUE.equals(Lite.CHANGED.get());
+            Lite.CHANGED.remove();
+        }
+        if (reply == null) send(out, 202, null, null);
+        else if (changed && accept != null && accept.contains("text/event-stream")) toolsChanged(out, reply);
+        else send(out, 200, "application/json", reply);
+    }
+
+    /**
+     * A reply as a stream that first says the tool list changed (a lite chat loaded tools, see Lite). The client
+     * fetches the list again while it goes on, so the reply waits for that (up to 3 s).
+     */
+    private static void toolsChanged(OutputStream out, String reply) throws Exception {
+        long asked = Lite.listed(CALLER_CHAT.get());
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
+                + "Cache-Control: no-cache\r\nConnection: close\r\n\r\nevent: message\ndata: "
+                + new JSONObject().put("jsonrpc", "2.0").put("method", "notifications/tools/list_changed")
+                + "\n\n").getBytes(StandardCharsets.UTF_8));
+        out.flush();
+        long by = android.os.SystemClock.elapsedRealtime() + 3000;
+        while (Lite.listed(CALLER_CHAT.get()) == asked && android.os.SystemClock.elapsedRealtime() < by) {
+            requireActive();
+            Thread.sleep(50);
+        }
+        Thread.sleep(300); // (for the client to take in the new list)
+        out.write(("event: message\ndata: " + reply + "\n\n").getBytes(StandardCharsets.UTF_8));
+        out.flush();
     }
 
     private static void send(OutputStream out, int code, String type, String body) throws IOException {
@@ -513,7 +612,7 @@ final class McpServer {
         return buf.toString("UTF-8");
     }
 
-    private static byte[] readBody(InputStream in, Map<String, String> headers) throws IOException {
+    private static byte[] readBody(InputStream in, Map<String, String> headers, int max) throws IOException {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         String te = headers.get("transfer-encoding");
         if (te != null && headers.containsKey("content-length")) throw new IOException("ambiguous body length");
@@ -535,18 +634,18 @@ final class McpServer {
                     }
                     break;
                 }
-                readFully(in, body, size);
+                readFully(in, body, size, max);
                 if (!"".equals(readLine(in))) throw new IOException("bad chunk ending");
             }
         } else {
             String cl = headers.get("content-length");
-            if (cl != null) readFully(in, body, Integer.parseInt(cl.trim()));
+            if (cl != null) readFully(in, body, Integer.parseInt(cl.trim()), max);
         }
         return body.toByteArray();
     }
 
-    private static void readFully(InputStream in, ByteArrayOutputStream out, int n) throws IOException {
-        if (n < 0 || n > MAX_BODY - out.size()) throw new IOException("body too large");
+    private static void readFully(InputStream in, ByteArrayOutputStream out, int n, int max) throws IOException {
+        if (n < 0 || n > max - out.size()) throw new IOException("body too large");
         byte[] buf = new byte[8192];
         while (n > 0) {
             int r = in.read(buf, 0, Math.min(buf.length, n));

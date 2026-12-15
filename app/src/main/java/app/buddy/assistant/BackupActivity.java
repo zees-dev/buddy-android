@@ -90,11 +90,14 @@ public class BackupActivity extends Screen {
             }
             final String m = msg;
             final boolean again = restart;
-            runOnUiThread(() -> {
+            AppLifecycle.workHandler().post(() -> {
                 status.setText(m);
-                backup.setEnabled(true);
-                restore.setEnabled(true);
-                if (again) status.postDelayed(() -> Backup.restart(this), 2500);
+                if (again) {
+                    AppLifecycle.workHandler().postDelayed(() -> Backup.restart(this), 2500);
+                } else {
+                    backup.setEnabled(true);
+                    restore.setEnabled(true);
+                }
             });
         }, "backup").start();
     }

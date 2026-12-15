@@ -12,6 +12,8 @@ Chat authority comes from a temporary credential issued by Buddy to that chat's 
 
 Settings credential editors are protected destinations regardless of their heading. In other application windows, a credential signal anywhere requires a bound human approval for every input action, before app trust or saved exceptions. Signals include password flags and input types, exposed autofill metadata, localized credential labels and resource IDs, and PIN/passcode indicators. This covers taps, long presses, swipes, typing, paste, clipboard writes, key actions and batch substeps. Entered text is not a credential label. Ordinary quantity, phone, amount, search, calculator and dialer inputs carry no credential signal; a numeric input type alone does not require approval. Read-only tools, Back, Home and app launch remain available. Typing labels, approval notes and step logs omit the text, and typing steps have no saved screenshot. Agent vendors may retain tool arguments in their own private transcripts.
 
+The fork keeps MCP on loopback. Remote access uses the [private SSH link](docs/T3-PHONE.md). Wireless debugging recovery, direct web and Tailscale listeners, silent installation, phone shell, computer commands and recorded routines are disabled. Password fields refuse typing. An ordinary search field in a native app may submit without a card. Credential windows, browsers and strict approval mode retain their checks.
+
 ## Reporting a vulnerability
 
 Found a way for an agent to act without your approval, to approve for you, or to reach Buddy's phone tools without its token? Please don't post it publicly. Use [private vulnerability reporting](https://github.com/ghorbelhamdi/buddy-android/security/advisories/new) instead.

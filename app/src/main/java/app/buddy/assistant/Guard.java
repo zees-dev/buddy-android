@@ -211,7 +211,8 @@ final class Guard {
         for (int up = 0; p != null && up < 2; up++, p = p.getParent()) {
             for (int c = 0; c < Math.min(p.getChildCount(), 8); c++) {
                 AccessibilityNodeInfo ch = p.getChild(c);
-                String h = ch == null ? null : shortLabel(ch);
+                if (ch == null || ch.isClickable() || ch.equals(n)) continue; // another button ("Preview" beside "Submit") isn't its label
+                String h = shortLabel(ch);
                 if (h != null && !GENERIC.matcher(h).matches()) return h;
             }
         }
@@ -249,11 +250,6 @@ final class Guard {
         return null;
     }
 
-    /** Trust: the agent works on its own in this app, without asking the user. */
-    static boolean autonomous(android.content.Context c, String pkg) {
-        return pkg != null && "trust".equals(mode(c, pkg, null));
-    }
-
     /** "hard": Buddy enforces approval in this app; "smart": the lists, then a reviewer AI for every tap;
      *  "trust": the agent works on its own, without asking. */
     static String mode(android.content.Context c, String pkg, CharSequence label) {
@@ -266,6 +262,8 @@ final class Guard {
         String set = Prefs.appSafety(c, pkg);
         if (set != null) return new String[]{set, c.getString(R.string.guard_why_choice)};
         if (HARD_BY_DEFAULT.contains(pkg)) return new String[]{"hard", c.getString(R.string.guard_why_category)};
+        // Settings, permission screens, installers and stores never start on Trust, whatever the first-setup choice
+        if (NEVER_ALLOWED.matcher(pkg).find()) return new String[]{"hard", c.getString(R.string.guard_why_category)};
         java.util.regex.Matcher m = HARD_NAME.matcher(pkg);
         if (m.find()) return new String[]{"hard", c.getString(R.string.guard_why_name, m.group(1))};
         if (label != null && (m = HARD_NAME.matcher(label)).find()) return new String[]{"hard", c.getString(R.string.guard_why_name, m.group(1))};
@@ -284,6 +282,81 @@ final class Guard {
     }
 
     private Guard() {
+    }
+
+    /** "Search" at the start of a field's hint or name, in Buddy's languages (CJK puts it at either end). */
+    private static final java.util.regex.Pattern SEARCH_WORD = java.util.regex.Pattern.compile(
+            "^(search|suche|suchen|recherche|rechercher|buscar|pesquisar|cerca|zoeken|szukaj|поиск|найти|пошук|"
+                    + "arama|telusuri|tìm kiếm|खोजें|بحث)\\b|^(検索|搜索|搜尋|검색)|(検索|搜索|搜尋|검색)$",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+    /** "search" as a word of a view id: search_box, rs_search_src_text, searchBar; not research_note. */
+    private static final java.util.regex.Pattern SEARCH_ID = java.util.regex.Pattern.compile("(^|[^a-z])search");
+
+    /**
+     * A field that searches, so Enter in it looks something up and sends nothing to anyone: no password, and it says
+     * so itself, by its class (a search view's field), by "search" as a word of its id, or, for a one-line field, by
+     * a hint or name that begins with the word ("Search Amazon", not "Message #job-search"). Only what an app says of
+     * its own field counts: the caller leaves out web pages, whose ids and hints are the page's to write, and
+     * browsers, whose address bar says "search" and goes anywhere (see Tools.typeText). Kept narrow: a field wrongly
+     * taken for a search box loses the card before a message goes out.
+     */
+    static boolean searchField(android.view.accessibility.AccessibilityNodeInfo n) {
+        if (n == null || n.isPassword()) return false;
+        String cls = String.valueOf(n.getClassName());
+        String raw = n.getViewIdResourceName();
+        raw = raw == null ? "" : raw.substring(raw.indexOf('/') + 1);
+        String id = raw.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT); // searchBar: search_bar
+        if (id.contains("url") || id.contains("address")) return false; // an address bar, whatever else it says
+        CharSequence hint = n.getHintText(), desc = n.getContentDescription();
+        boolean word = !n.isMultiLine() && (SEARCH_WORD.matcher(hint == null ? "" : hint.toString().trim()).find()
+                || SEARCH_WORD.matcher(desc == null ? "" : desc.toString().trim()).find());
+        boolean search = cls.contains("Search") || SEARCH_ID.matcher(id).find() || word || (!n.isMultiLine() && searchInside(n));
+        // off unless the phone's owner turns it on (adb shell setprop log.tag.BuddyField DEBUG): how a field describes
+        // itself, to see why one was or wasn't taken for a search. Never its text, hint or name
+        if (android.util.Log.isLoggable("BuddyField", android.util.Log.DEBUG)) {
+            android.util.Log.d("BuddyField", "search=" + search + " class=" + cls + " id=" + id + " multiline="
+                    + n.isMultiLine() + " word=" + word + " pkg=" + n.getPackageName());
+        }
+        return search;
+    }
+
+    /**
+     * A Compose search bar: the field has no id and, once it holds text, no hint; what it is sits on a node inside
+     * it that covers the field and is named "Search" (F-Droid's). An icon in a corner of a message box
+     * ("Search GIFs") doesn't cover the field, so it doesn't count.
+     */
+    private static boolean searchInside(android.view.accessibility.AccessibilityNodeInfo n) {
+        android.graphics.Rect field = new android.graphics.Rect(), part = new android.graphics.Rect();
+        n.getBoundsInScreen(field);
+        boolean log = android.util.Log.isLoggable("BuddyField", android.util.Log.DEBUG);
+        for (int i = 0; i < n.getChildCount() && i < 8; i++) {
+            android.view.accessibility.AccessibilityNodeInfo c = n.getChild(i);
+            if (c == null) continue;
+            CharSequence d = c.getContentDescription();
+            c.getBoundsInScreen(part);
+            // "covers": over the field's middle and most of its width (the field's own padding and its clear button
+            // take the rest)
+            boolean covers = part.contains(field.centerX(), field.centerY()) && part.width() * 2 >= field.width();
+            boolean named = d != null && SEARCH_WORD.matcher(d.toString().trim()).find();
+            if (log) android.util.Log.d("BuddyField", "inside " + i + ": named=" + named + " covers=" + covers
+                    + " part=" + part.toShortString() + " field=" + field.toShortString());
+            if (named && covers) return true;
+        }
+        if (log) android.util.Log.d("BuddyField", "inside: none of " + n.getChildCount());
+        return false;
+    }
+
+    /** An app that opens any web link (a browser): what its fields say of themselves is no guide to where Enter goes. */
+    static boolean browser(android.content.Context c, CharSequence pkg) {
+        if (pkg == null) return true;
+        try {
+            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://example.com/")).addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                    .setPackage(pkg.toString());
+            return !c.getPackageManager().queryIntentActivities(i, 0).isEmpty();
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     /**
@@ -314,7 +387,40 @@ final class Guard {
 
     /** Apps a run rule never covers, whatever the user picks: settings, permissions, app stores and installers. */
     private static final Pattern NEVER_ALLOWED = Pattern.compile(
-            "(?i)(settings|permission|security|installer|vending|store|market|^com\\.google\\.android\\.gms$)");
+            "(?i)(settings|permission|security|installer|vending|store|market|fdroid|droidify|obtainium|aptoide|apkpure"
+                    + "|uptodown|^com\\.google\\.android\\.gms$)");
+    private static final Pattern DECISION_APP = Pattern.compile("(?i)(permission|installer)");
+    private static final Pattern SETTINGS_APP = Pattern.compile("(?i)(settings|security)");
+
+    /**
+     * A tap that asks whatever its label says, in an app that isn't on Trust: anything in a permission dialog or an
+     * installer (their buttons are the decision: Allow, Install), and a switch or checkbox in Settings (accessibility
+     * services, unknown sources, a lock). The built-in words don't know "Allow" or "Install" in every language, and a
+     * switch has no word at all. Moving around in Settings stays free: headings, plain rows.
+     */
+    static boolean floor(String pkg, AccessibilityNodeInfo n) {
+        if (pkg == null || n == null) return false;
+        if (DECISION_APP.matcher(pkg).find()) return true;
+        if (!SETTINGS_APP.matcher(pkg).find()) return false;
+        // the row this tap is in: the tapped node or the nearest clickable thing around it (not the list itself)
+        AccessibilityNodeInfo row = n;
+        for (int i = 0; row != null && i < 8; i++, row = row.getParent()) {
+            if (row.isCheckable()) return true; // the switch itself, or a row that is one
+            if (row.isClickable()) break;
+            if (row.isScrollable()) return false; // reached the list: a heading, plain text
+        }
+        // a row with a switch inside. That also asks for a row that opens a page and has its switch beside it
+        // (Wi-Fi): Buddy can't tell from outside which of the two a tap on the row does, and asking is the safe side
+        return row != null && row.isClickable() && hasCheckable(row, 4);
+    }
+
+    private static boolean hasCheckable(AccessibilityNodeInfo n, int depth) {
+        if (n == null) return false;
+        if (n.isCheckable()) return true;
+        if (depth == 0) return false;
+        for (int i = 0; i < n.getChildCount() && i < 12; i++) if (hasCheckable(n.getChild(i), depth - 1)) return true;
+        return false;
+    }
 
     /**
      * Can this app go on a chat's "Allowed without asking"? Not payment, bank or crypto apps (see moneyApp), nor
@@ -333,7 +439,10 @@ final class Guard {
     static boolean runRule(android.content.Context c, String pkg) {
         String chat = McpServer.CALLER_CHAT.get();
         if (chat == null || Triggers.ruleRun(chat) || !allowable(c, pkg)) return false;
-        return ChatHub.get(c).allowedFor(chat).contains(pkg);
+        ChatHub hub = ChatHub.get(c);
+        String choice = hub.approvalsFor(chat);
+        if ("strict".equals(choice)) return false; // "Always ask" is over the chat's own list of allowed apps too
+        return hub.allowedFor(chat).contains(pkg);
     }
 
     /** What a tap at (x, y) would hit: the topmost app window's deepest node there. */

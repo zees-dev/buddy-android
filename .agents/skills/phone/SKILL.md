@@ -16,7 +16,7 @@ bun .agents/skills/phone/scripts/call.mjs open_app '{"app":"com.brave.browser"}'
 
 The client uses Mac localhost port 8766 through the operator's tunnel. It needs `BUDDY_TOKEN` or an owner-only `~/.config/buddy-phone/token` file. It does not start a tunnel or depend on ADB. If unavailable, report the connection failure; never expose Buddy on the LAN or change transport/settings yourself. See [connection setup](../../../docs/T3-PHONE.md).
 
-After Buddy is killed/restarted, remind the user to connect Tailscale and run `sh /root/bin/phone-link` in **Buddy → Sessions → Terminal**, leaving that tab running. Saved Sol 6.1 settings and credentials persist, but both bubble inference and T3 need this tunnel. No fresh pairing is needed.
+After Buddy is killed/restarted, remind the user to connect Tailscale and run `sh /root/bin/phone-link` in **Buddy → Sessions → Terminal**, leaving that tab running. Saved model settings (GPT-6.1 Terra for the upgraded gateway profile) and credentials persist, but both bubble inference and T3 need this tunnel. No fresh pairing is needed.
 
 Remind the user before a task: for bubble chats, open the chat full screen → Chat options → enable **Keep the screen on while it works**. This prevents automatic dimming/locking during that Buddy chat's task; normal sleep resumes afterward, and the power button still locks. The current build does not keep the screen awake for external T3 tasks; this switch does not cover them. Do not claim otherwise or change Android's screen timeout automatically.
 

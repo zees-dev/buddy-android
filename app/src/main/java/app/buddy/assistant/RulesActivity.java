@@ -193,10 +193,18 @@ public class RulesActivity extends Screen {
         ins.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ins.setPaddingRelative(0, dp(this, 2), 0, 0);
         col.addView(ins);
-        String tag = (r.on ? "" : getString(R.string.rules_tag_off) + " · ") + Account.nameOf(r.backend)
-                + (r.model.isEmpty() ? "" : " · " + Models.label(r.backend, r.model)) + " · "
+        Sessions.Session bound = r.chat.isEmpty() ? null : ChatHub.get(this).sessions.find(r.chat);
+        if (bound != null) { // added by an agent in that chat: its notifications go there
+            TextView where = single(text(this, getString(R.string.rules_in_chat, bound.label()), 13, ACCENT_TEXT));
+            where.setPaddingRelative(0, dp(this, 2), 0, 0);
+            col.addView(where);
+        }
+        // a rule bound to a chat runs with that chat's agent and model (Triggers.start)
+        String agentTag = bound != null ? Account.nameOf(bound.backend) : Account.nameOf(r.backend)
+                + (r.model.isEmpty() ? "" : " · " + Models.label(r.backend, r.model));
+        String tag = (r.on ? "" : getString(R.string.rules_tag_off) + " · ") + agentTag + " · "
                 + (r.countdown() ? getString(R.string.rules_tag_countdown, Rules.Rule.duration(this, r.seconds))
-                : getString(R.string.rules_tag_ask)) + " · "
+                : r.now() ? getString(R.string.rules_tag_now) : getString(R.string.rules_tag_ask)) + " · "
                 + (r.limit == 0 ? getString(R.string.rules_tag_no_limit) : getString(R.string.rules_tag_limit, r.limit));
         TextView tg = monoText(this, tag, 12, r.on ? ACCENT_TEXT : MUTED);
         tg.setPaddingRelative(0, dp(this, 4), 0, 0);
@@ -285,6 +293,12 @@ public class RulesActivity extends Screen {
         body.addView(chips.view(), gap(8));
 
         body.addView(label(getString(R.string.rules_agent)), gap(20));
+        Sessions.Session boundChat = draft.chat.isEmpty() ? null : ChatHub.get(this).sessions.find(draft.chat);
+        if (boundChat != null) { // its matches go into that chat, with the chat's own agent and model
+            draft.backend = boundChat.backend;
+            body.addView(text(this, getString(R.string.rules_in_chat, boundChat.label()) + " · "
+                    + Account.nameOf(boundChat.backend), 15, TEXT), gap(8));
+        }
         java.util.Set<String> notReady = new java.util.HashSet<>();
         java.util.List<String[]> runners = new java.util.ArrayList<>();
         for (Account a : Account.ALL) {
@@ -321,7 +335,7 @@ public class RulesActivity extends Screen {
             agentSlot.addView(box);
         };
         paintAgent[0].run();
-        body.addView(agentSlot, gap(8));
+        if (boundChat == null) body.addView(agentSlot, gap(8));
 
         body.addView(label(getString(R.string.rules_approval)), gap(20));
         approvalSlot = new FrameLayout(this);
@@ -363,7 +377,8 @@ public class RulesActivity extends Screen {
         approvalSlot.removeAllViews();
         LinearLayout box = column(this);
         box.addView(segmented(this, new String[][]{{"ask", getString(R.string.rules_approval_ask)},
-                {"countdown", getString(R.string.rules_approval_countdown)}}, draft.approval, false, v -> {
+                {"countdown", getString(R.string.rules_approval_countdown)},
+                {"now", getString(R.string.rules_approval_now)}}, draft.approval, false, v -> {
             draft.approval = v;
             renderApproval();
         }), full());
@@ -378,8 +393,8 @@ public class RulesActivity extends Screen {
             }), gap(8));
         }
         box.addView(text(this, getString(draft.countdown() ? R.string.rules_approval_countdown_info
-                : R.string.rules_approval_ask_info), 12, MUTED), gap(8));
-        if (draft.countdown()) { // which second AI checks the replies, and where to change it
+                : draft.now() ? R.string.rules_approval_now_info : R.string.rules_approval_ask_info), 12, MUTED), gap(8));
+        if (draft.countdown() || draft.now()) { // which second AI checks the replies, and where to change it
             String harness = Reviewer.harness(this, draft.backend);
             String who = harness == null ? null : Account.nameOf(harness) + " · " + ("claude".equals(harness)
                     && Prefs.reviewerModel(this, harness).isEmpty() ? "Haiku" : Models.label(harness, Prefs.reviewerModel(this, harness)));
@@ -451,6 +466,7 @@ public class RulesActivity extends Screen {
         LinearLayout c = column(this);
         c.addView(title(this, getString(R.string.rules_pick_app), 18));
         EditText search = new EditText(this);
+        Ui.caret(search);
         search.setHint(R.string.rules_search_apps);
         search.setHintTextColor(MUTED);
         search.setTextColor(TEXT);
@@ -554,7 +570,7 @@ public class RulesActivity extends Screen {
         }
         TextView policy = text(this, getString(R.string.ui_privacy_policy), 14, ACCENT_TEXT);
         policy.setPaddingRelative(0, dp(this, 10), 0, 0);
-        policy.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(Ui.PRIVACY_URL))));
+        policy.setOnClickListener(v -> Ui.openLink(this, Ui.PRIVACY_URL));
         c.addView(policy);
         LinearLayout btns = row(this);
         btns.setPaddingRelative(0, dp(this, 18), 0, 0);
@@ -587,6 +603,7 @@ public class RulesActivity extends Screen {
 
     private EditText field(String value, String hint, boolean multiLine, Edited l) {
         EditText e = new EditText(this);
+        Ui.caret(e);
         e.setText(value);
         e.setHint(hint);
         e.setHintTextColor(MUTED);

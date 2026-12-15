@@ -19,7 +19,10 @@ import org.json.JSONObject;
  * deleted with the chat, never for an incognito chat. Screens an app protects come out black.
  */
 final class StepLog {
-    private static final int KEEP_RUNS = 3, MAX_STEPS = 80, SHORT_SIDE = 360;
+    /** Steps kept per run (a runaway can't fill the phone), and screenshots: the latest ones (space). */
+    private static final int KEEP_RUNS = 3, MAX_SHOTS = 80, SHORT_SIDE = 360;
+    /** Screenshots not taken yet: fast steps (do_steps) skip theirs rather than queue up behind the screen. */
+    private static final java.util.concurrent.atomic.AtomicInteger pending = new java.util.concurrent.atomic.AtomicInteger();
     /** The folder of each chat's run in progress. */
     private static final Map<String, File> current = new ConcurrentHashMap<>();
     private static final Map<String, Integer> counts = new ConcurrentHashMap<>();
@@ -58,17 +61,35 @@ final class StepLog {
         }
     }
 
+    /**
+     * The phone actions of the chat's run in progress, in order: {label, first line of its result}. For Auto (issue
+     * #32), whose next agent is told what was done and how it went; read before the run is over.
+     */
+    static java.util.List<String[]> steps(String chat) {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        File d = chat == null ? null : current.get(chat);
+        if (d == null) return out;
+        try {
+            for (String l : new String(java.nio.file.Files.readAllBytes(new File(d, "steps.jsonl").toPath()), StandardCharsets.UTF_8).split("\n")) {
+                if (l.trim().isEmpty()) continue;
+                JSONObject o = new JSONObject(l);
+                out.add(new String[]{o.optString("label"), o.optString("result")});
+            }
+        } catch (Exception ignored) { // (none yet, or a line cut off)
+        }
+        return out;
+    }
+
     static void deleteChat(Context c, String chat) {
         current.remove(chat);
         Linux.deleteTree(dir(c, chat));
     }
 
     /** One action of a chat's run, and a screenshot of how the screen looks right after it. */
-    static void record(BuddyService svc, String chat, String tool, JSONObject args, String result) {
+    static void record(BuddyService svc, String chat, String tool, JSONObject args, String result, boolean picture) {
         File d = chat == null ? null : current.get(chat);
         if (d == null) return;
         int n = counts.merge(chat, 1, Integer::sum);
-        if (n > MAX_STEPS) return;
         boolean typing = "type_text".equals(tool);
         org.json.JSONArray steps = args.optJSONArray("steps");
         for (int i = 0; steps != null && i < steps.length(); i++) {
@@ -76,11 +97,11 @@ final class StepLog {
             if (step != null && "type".equals(step.optString("action"))) typing = true;
         }
         try {
-            String label = ChatHub.describeTool(tool, args);
+            String label = typing ? BuddyApp.str(R.string.activity_typing) : ChatHub.describeTool(tool, args, true);
             String first = typing ? "Text entry (content redacted)" : result == null ? "" : result.trim();
             int nl = first.indexOf('\n');
             if (nl > 0) first = first.substring(0, nl);
-            if (first.length() > 160) first = first.substring(0, 157) + "…";
+            if (first.length() > 400) first = first.substring(0, 399) + "…";
             String line = new JSONObject().put("n", n).put("t", System.currentTimeMillis()).put("tool", tool)
                     .put("label", label == null ? tool : label).put("result", first).toString() + "\n";
             try (FileOutputStream o = new FileOutputStream(new File(d, "steps.jsonl"), true)) {
@@ -88,13 +109,22 @@ final class StepLog {
             }
         } catch (Exception ignored) {
         }
-        if (typing) return;
-        File shot = new File(d, n + ".jpg");
-        shots.execute(() -> shoot(svc, shot));
+        if (typing || !picture) return;
+        File shot = new File(d, n + ".jpg"), old = new File(d, (n - MAX_SHOTS) + ".jpg");
+        if (pending.get() >= 2) return; // the screen moves faster than screenshots: this step goes without
+        pending.incrementAndGet();
+        shots.execute(() -> {
+            try {
+                shoot(svc, chat, shot);
+                if (n > MAX_SHOTS) old.delete(); // a long run (Settings: 200 or no limit) keeps its latest screenshots
+            } finally {
+                pending.decrementAndGet();
+            }
+        });
     }
 
     /** A small JPEG of the screen, a moment after the action (the screen needs it to settle). */
-    private static void shoot(BuddyService svc, File out) {
+    private static void shoot(BuddyService svc, String chat, File out) {
         try {
             Thread.sleep(600);
             if (Guard.humanOnly(svc) || Guard.sensitiveDestination(svc)) return;
@@ -112,11 +142,15 @@ final class StepLog {
                         r.getHardwareBuffer().close();
                         if (hw != null) {
                             float scale = Math.min(1f, (float) SHORT_SIDE / Math.min(hw.getWidth(), hw.getHeight()));
-                            Bitmap small = Bitmap.createScaledBitmap(hw.copy(Bitmap.Config.ARGB_8888, false),
-                                    Math.round(hw.getWidth() * scale), Math.round(hw.getHeight() * scale), true);
+                            Bitmap full = hw.copy(Bitmap.Config.ARGB_8888, false);
+                            hw.recycle();
+                            Bitmap small = Bitmap.createScaledBitmap(full,
+                                    Math.round(full.getWidth() * scale), Math.round(full.getHeight() * scale), true);
                             try (FileOutputStream o = new FileOutputStream(out)) {
                                 small.compress(Bitmap.CompressFormat.JPEG, 60, o);
                             }
+                            if (small != full) small.recycle(); // (at once, as in Tools.picture: one a step adds up)
+                            full.recycle();
                         }
                     } catch (Exception ignored) {
                     }

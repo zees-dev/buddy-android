@@ -48,6 +48,7 @@ final class ControlIndicator {
         Bubble b = svc.bubble();
         if (b != null) b.setControlling(true);
         notifyChip();
+        svc.onControlChanged();
         svc.autoPauser().start(); // the user taking the phone back pauses it
         svc.mainHandler().postDelayed(tick, TICK_MS);
     }
@@ -62,7 +63,9 @@ final class ControlIndicator {
             // Sessions outside Buddy (e.g. a terminal) only show their activity, so it times out.
             boolean runEnded = hub.runningCount() == 0 && hub.lastRunEndedAt() >= lastActivity;
             boolean buddyRunning = hub.runningCount() > 0;
-            if ((runEnded && idle > IDLE_BUDDY_MS) || (!buddyRunning && idle > IDLE_EXTERNAL_MS)) {
+            // the agent went on with something else (Linux commands, files): it isn't using the phone any more (#57)
+            boolean movedOn = hub.allMovedOn(lastActivity) && !Background.outsideWorkingOnRealScreen(); // a terminal's still may be
+            if (((runEnded || movedOn) && idle > IDLE_BUDDY_MS) || (!buddyRunning && idle > IDLE_EXTERNAL_MS)) {
                 end();
             } else {
                 svc.mainHandler().postDelayed(this, TICK_MS);
@@ -78,6 +81,7 @@ final class ControlIndicator {
         Bubble b = svc.bubble();
         if (b != null) b.setControlling(false);
         svc.getSystemService(NotificationManager.class).cancel(NOTIFICATION_ID);
+        svc.onControlChanged();
     }
 
     // ------------------------------------------------------- notification

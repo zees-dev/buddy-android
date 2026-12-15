@@ -27,8 +27,10 @@ import java.util.zip.GZIPInputStream;
  * apps targeting SDK 29+ execute files from the APK's library folder, not from their own storage.
  */
 final class Linux {
-    static final String ALPINE_URL =
-            "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz";
+    /** After the server's address (see Mirrors.alpine): the same file on Alpine's own servers and on every mirror. */
+    static final String ALPINE_PATH = "/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz";
+    /** The DNS servers Buddy's Linux asks unless a mirror is chosen (resolv.conf). */
+    static final String DNS = "nameserver 8.8.8.8\nnameserver 1.1.1.1\n";
     static final String ALPINE_SHA256 = "9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773";
 
     private Linux() {
@@ -49,7 +51,7 @@ final class Linux {
         deleteTree(root);
         root.mkdirs();
         File tgz = new File(c.getCacheDir(), "alpine.tar.gz");
-        download(ALPINE_URL, tgz);
+        download(Mirrors.alpine(c) + ALPINE_PATH, tgz);
         String sum = sha256(tgz);
         if (!ALPINE_SHA256.equals(sum)) {
             tgz.delete();
@@ -61,7 +63,7 @@ final class Linux {
         try (InputStream in = new GZIPInputStream(new BufferedInputStream(new FileInputStream(tgz)))) {
             untar(in, staging);
         }
-        write(new File(staging, "etc/resolv.conf"), "nameserver 8.8.8.8\nnameserver 1.1.1.1\n");
+        write(new File(staging, "etc/resolv.conf"), DNS);
         write(new File(staging, "etc/hosts"), "127.0.0.1 localhost\n::1 localhost\n");
         new File(staging, "root").mkdirs();
         new File(staging, "tmp").mkdirs();
@@ -119,8 +121,9 @@ final class Linux {
             this.builder = builder;
         }
 
-        void redirectErrorStream(boolean redirect) {
+        Command redirectErrorStream(boolean redirect) {
             builder.redirectErrorStream(redirect);
+            return this;
         }
 
         Process start() throws IOException {
@@ -147,13 +150,77 @@ final class Linux {
         });
         reader.start();
         boolean done = p.waitFor(timeoutSec, TimeUnit.SECONDS);
-        if (!done) p.destroyForcibly();
+        if (!done) killTree(p);
         reader.join(2000);
         String text;
         synchronized (out) {
             text = new String(out.toByteArray(), StandardCharsets.UTF_8);
         }
         return text + (done ? "\n[exit " + p.exitValue() + "]" : "\n[timed out after " + timeoutSec + "s]");
+    }
+
+    /**
+     * Ends a command that ran out of time, with everything it started. Ending proot alone leaves the programs it ran
+     * going: on a phone whose kernel hangs them, one kept a CPU core busy until Buddy was force-stopped (issue #111),
+     * and a package install left that way holds apk's lock (issue #107).
+     */
+    static void killTree(Process p) {
+        java.util.List<Integer> below = new java.util.ArrayList<>();
+        int root = -1;
+        try {
+            java.lang.reflect.Field f = p.getClass().getDeclaredField("pid");
+            f.setAccessible(true);
+            root = f.getInt(p);
+        } catch (Exception ignored) {
+        }
+        if (root > 0) { // who descends from it, read while they still hang together
+            java.util.Map<Integer, Integer> parent = new java.util.HashMap<>();
+            File[] procs = new File("/proc").listFiles();
+            for (File d : procs == null ? new File[0] : procs) {
+                if (!d.getName().matches("\\d+")) continue;
+                try { // (only Buddy's own processes can be read: the rest aren't ours to end anyway)
+                    String stat = new String(java.nio.file.Files.readAllBytes(new File(d, "stat").toPath()), StandardCharsets.UTF_8);
+                    String[] after = stat.substring(stat.lastIndexOf(')') + 1).trim().split(" ");
+                    parent.put(Integer.parseInt(d.getName()), Integer.parseInt(after[1]));
+                } catch (Exception ignored) {
+                }
+            }
+            int me = android.os.Process.myPid();
+            for (java.util.Map.Entry<Integer, Integer> e : parent.entrySet()) {
+                int up = e.getValue();
+                for (int hops = 0; up > 1 && hops < 64; hops++) {
+                    if (up == root) {
+                        if (e.getKey() != me) below.add(e.getKey());
+                        break;
+                    }
+                    Integer next = parent.get(up);
+                    if (next == null) break;
+                    up = next;
+                }
+            }
+        }
+        p.destroyForcibly();
+        for (int pid : below) {
+            try {
+                android.os.Process.killProcess(pid);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * "apk " that waits up to that many seconds for another install in Buddy's Linux to end. apk takes one install at
+     * a time and otherwise fails at once with "Unable to lock database" (the background browser's Chromium, an agent's
+     * tools or an agent's own apk add may be at it: issue #107). Keep the wait under the caller's own time limit.
+     */
+    static String apk(int waitSec) {
+        return "apk --wait " + waitSec + " ";
+    }
+
+    /** apk's words when that wait ran out too, after a line that says what they mean. */
+    static String lockNote(Context c, String out) {
+        return out != null && out.contains("Unable to lock database")
+                ? c.getString(R.string.linux_install_busy) + "\n" + out : out;
     }
 
     // ------------------------------------------------------------------ helpers
@@ -389,7 +456,7 @@ final class Linux {
         }
     }
 
-    private static boolean isLink(File f) {
+    static boolean isLink(File f) {
         try {
             return android.system.OsConstants.S_ISLNK(Os.lstat(f.getPath()).st_mode);
         } catch (Exception e) {

@@ -26,19 +26,27 @@ final class Rules {
         /** Who it's from (names, comma-separated) and words it contains; empty matches any. */
         String from = "", words = "";
         String instruction = "";
-        /** The agent that runs it (claude, codex, opencode or grok), and its model ("" for the agent's default). */
+        /** The agent that runs it (claude, codex, opencode, grok, copilot, pi, vibe or muse), and its model ("" for the agent's default). */
         String backend = "claude", model = "";
-        /** Before acting: "ask" (approval cards wait for the user) or "countdown" (they approve themselves). */
+        /**
+         * Before acting: "ask" (approval cards wait for the user), "countdown" (they approve themselves) or "now" (a
+         * message goes without a card). The last two cover sending a message only, after the second check.
+         */
         String approval = "ask";
         int seconds = 30;
         /** Most runs an hour for one conversation, and three times as many for the whole rule; 0 for no limit. */
         int limit = 20;
         boolean on = true;
+        /**
+         * The chat an agent added it from (add_notification_rule), or "": its notifications all come into that chat,
+         * which keeps its own agent and model, instead of a chat per conversation.
+         */
+        String chat = "";
 
         JSONObject json() throws org.json.JSONException {
             return new JSONObject().put("id", id).put("pkg", pkg).put("app", app).put("from", from).put("words", words)
                     .put("instruction", instruction).put("backend", backend).put("model", model).put("approval", approval)
-                    .put("seconds", seconds).put("limit", limit).put("on", on);
+                    .put("seconds", seconds).put("limit", limit).put("on", on).put("chat", chat);
         }
 
         static Rule of(JSONObject o) {
@@ -55,11 +63,17 @@ final class Rules {
             r.seconds = o.optInt("seconds", 30);
             r.limit = o.optInt("limit", 20);
             r.on = o.optBoolean("on", true);
+            r.chat = o.optString("chat", "");
             return r;
         }
 
         boolean countdown() {
             return "countdown".equals(approval);
+        }
+
+        /** Messages go right away, without a card. */
+        boolean now() {
+            return "now".equals(approval);
         }
 
         /** Does a notification from this app match the rule's sender and words? */
